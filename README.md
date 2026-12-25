@@ -183,7 +183,7 @@ These are ideas and are not implemented:
 
 ## License
 
-No license has been added to this repository yet.
+This project is available under the [MIT License](LICENSE).
 
 ## Author
 

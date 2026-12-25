@@ -1,349 +1,190 @@
-# Enterprise Employee Management System
+# Employee Management System
 
-A JavaFX desktop application for managing employees, departments, attendance, users, and exports through a single graphical interface.
+A JavaFX desktop application for keeping employee, department and attendance records on one computer. It has logins with two roles, search and filters, CSV and PDF export, and an audit log. Data is stored in an embedded H2 database, so there is no server to install.
 
-## Overview
+![Dashboard with employee, department and attendance figures](docs/screenshots/02-dashboard.png)
 
-The Enterprise Employee Management System provides a complete, browser-free administrative workflow for a small organization. It combines an authentication layer, a dashboard, CRUD operations, search and filtering, attendance tracking, audit logging, and CSV/PDF export in a Java 11 application.
+*The dashboard with the optional sample data. All names and figures in the screenshots are fictional.*
 
-The application uses a layered architecture:
+## Contents
 
-- **Presentation layer:** JavaFX controllers and views
-- **Business logic layer:** service classes
-- **Data layer:** H2 embedded database
-- **Support layer:** validation, alerts, database management, and audit utilities
-
-## Key Metrics
-
-| Metric | Value |
-|---|---:|
-| Java source files | 18 |
-| Java classes | 18 |
-| Total methods | 182 |
-| JUnit test classes | 4 |
-| UI modules | 4 |
-| Supported data entities | 3 |
-| Export formats | 2 |
-| Minimum Java version | 11 |
-| JavaFX version | 19.0.2 |
-| H2 database version | 2.2.224 |
+[Features](#features) · [Screenshots](#screenshots) · [Getting started](#getting-started) · [Accounts and roles](#accounts-and-roles) · [Data and exports](#data-and-exports) · [Architecture](#architecture) · [Tests](#tests) · [Troubleshooting](#troubleshooting) · [Limitations](#known-limitations)
 
 ## Features
 
-### Authentication and session management
-
-- User registration with username uniqueness checks
-- Password-protected login
-- Default administrator account: `admin` / `admin123`
-- Role-aware user session state
-- Logout and automatic session cleanup
-- Audit records for login, registration, password changes, and managed actions
-
-### Employee management
-
-- Add, view, edit, and delete employees
-- Search by employee name, ID, email, or department
-- Filter by department
-- Track designation, department, salary, phone, email, status, and joining date
-- View active employees and total salary expense
-
-### Department management
-
-- Add, view, edit, and delete departments
-- Assign department heads
-- Track total employees per department
-- Search and filter departments by name or head
-- Maintain department descriptions
-
-### Attendance management
-
-- Mark employee attendance
-- Record attendance date, status, and remarks
-- Update or delete attendance records
-- Search attendance records
-- Generate attendance statistics for an employee
-- Track status values such as Present, Absent, Leave, and Half Day
-
-### Dashboard and reporting
-
-- Display employee, department, attendance, and salary-summary metrics
-- Generate CSV exports for employees, departments, and attendance
-- Generate PDF exports using Apache PDFBox
-- Refresh dashboard and table data after completed operations
-
-### Input validation and user feedback
-
-- Validation for names, emails, phone numbers, salaries, IDs, and dates
-- Required-field checks
-- Confirmation dialogs before destructive actions
-- Informational, warning, error, and success alerts
-
-## Technology Stack
-
-| Area | Technology |
+| Area | What you can do |
 |---|---|
-| Language | Java 11 |
-| Desktop UI | JavaFX 19.0.2 |
-| Build tool | Apache Maven 3.6+ |
-| Embedded database | H2 Database 2.2.224 |
-| PDF generation | Apache PDFBox 2.0.31 |
-| Testing framework | JUnit 5.10.2 |
-| Packaging | Maven Shade Plugin |
+| Dashboard | See employee, department and attendance counts, the salary total of active employees, headcount by department and attendance by month |
+| Employees | Add, edit, delete, search, and filter by department and status |
+| Departments | Add, edit, delete and search. The number of employees is counted from the employee records |
+| Attendance | Record Present, Absent, Leave or Half Day with remarks, edit and delete records, and see totals per employee |
+| Export | Save the rows shown in any of these tables as CSV or PDF |
+| Accounts | Create accounts, change your password, and give accounts the administrator or standard role |
+| Audit log | See who logged in and who changed what, with failed login attempts. Attendance changes include the old and the new status |
+
+The application also protects the records from common mistakes:
+
+- An employee needs an existing department and an email that no other employee uses.
+- A department with employees cannot be deleted. Renaming it updates its employees.
+- An employee can have one attendance record per day. Only Leave can be entered for a future date.
+- Forms stay open and explain the problem when a value is refused.
+
+## Screenshots
+
+| First start | Employees |
+|---|---|
+| ![Form for creating the administrator account](docs/screenshots/01-first-start.png) | ![Employee table with search and filters](docs/screenshots/03-employees.png) |
+| There is no default password. You create the administrator account yourself. | The employee table with search, filters and export. |
+
+| Attendance | Departments |
+|---|---|
+| ![Attendance table with coloured status tags](docs/screenshots/05-attendance.png) | ![Department table with counted employees](docs/screenshots/06-departments.png) |
+| Attendance records, newest day first. | Departments with heads and counted employees. |
+
+| Administration | Editing an employee |
+|---|---|
+| ![Accounts and audit log](docs/screenshots/07-administration.png) | ![Edit employee form](docs/screenshots/04-edit-employee.png) |
+| Accounts and the audit log, visible to administrators. | The same form is used for adding and editing. |
+
+## Getting started
+
+You need a JDK, version 11 or newer. Maven is not required, because the included Maven Wrapper downloads it. The first build needs an internet connection.
+
+```bash
+git clone https://github.com/SATVIK-PANDEY-MITB/javafx-employee-management.git
+cd javafx-employee-management
+```
+
+Build, test and start the application with one command:
+
+| System | Command |
+|---|---|
+| Windows | `.\build.bat` |
+| macOS or Linux | `sh build.sh` |
+
+Or run the steps yourself. On Windows, use `.\mvnw.cmd` in place of `./mvnw`.
+
+```bash
+./mvnw clean package
+java -jar target/EmployeeManagementSystem-1.0.0.jar
+```
+
+To start it from the source code during development, use `./mvnw javafx:run`.
+
+The JAR contains the JavaFX files of the system it was built on. Build it again on each operating system where you want to use it.
+
+## Accounts and roles
+
+On the first start, the application asks you to create the administrator account. You can also add fictional sample data at that point: 8 employees, 4 departments and five working days of attendance.
+
+Anyone who can open the application can then create a standard account from the login screen. An administrator can change its role under **Administration**.
+
+| Action | Administrator | Standard user |
+|---|:---:|:---:|
+| View and export records | Yes | Yes, without salaries |
+| Record new attendance | Yes | Yes |
+| Edit and delete saved attendance | Yes | No |
+| Add, edit and delete employees and departments | Yes | No |
+| Change roles and read the audit log | Yes | No |
+
+The service classes check these permissions, not only the interface. The exception is salary: the interface and exports hide it from standard users, but the service still returns it.
+
+- Passwords need at least 8 characters and are stored as salted PBKDF2-HMAC-SHA256 hashes with 600,000 iterations.
+- A session ends after 30 minutes without keyboard or mouse input.
+
+## Data and exports
+
+| Item | Location |
+|---|---|
+| Database | `data/emsdb.mv.db` in the folder you start the application from |
+| Exports | You choose the file. The dialog opens in `exports/` |
+
+Both folders are ignored by Git. To back up, close the application and copy the `data` folder. To use another database, set `ems.db.url`:
+
+```bash
+java -Dems.db.url="jdbc:h2:file:./other/ems;DB_CLOSE_DELAY=-1" -jar target/EmployeeManagementSystem-1.0.0.jar
+```
+
+### Upgrading an older database
+
+Earlier versions created the account `admin` with the password `admin123`. An existing database still opens. If an account uses that password, the application asks for a new one before it shows any data. Employees whose department had no record get one automatically, and headcounts are now counted instead of typed in. Make a copy of the `data` folder first.
 
 ## Architecture
 
 ```text
-JavaFX UI Controllers
+JavaFX screens (ui, ui/controller)
         |
         v
-Service Layer
-  - EmployeeService
-  - DepartmentService
-  - AttendanceService
-  - AuthService
-  - SearchService
-  - ExportService
-  - AuditService
+Services: validation, permissions, transactions, audit records
         |
         v
-H2 Embedded Database
-        |
-        v
-Java application models and utilities
+DatabaseManager (JDBC)  ->  embedded H2 database file
 ```
 
-### Main application modules
-
-| Directory | Responsibility |
+| Path | Contents |
 |---|---|
-| `src/main/java/com/ems/EmployeeManagementApp.java` | Application entry point and navigation |
-| `src/main/java/com/ems/model` | Employee, Department, and Attendance models |
-| `src/main/java/com/ems/service` | Business logic, persistence, search, export, and authentication |
-| `src/main/java/com/ems/ui/controller` | Dashboard, employee, department, and attendance controllers |
-| `src/main/java/com/ems/util` | Database, validation, and alert utilities |
-| `src/test/java` | Automated unit tests |
+| `src/main/java/com/ems/EmployeeManagementApp.java` | Window, navigation and session timeout |
+| `src/main/java/com/ems/Launcher.java` | Entry point of the JAR |
+| `src/main/java/com/ems/model` | Employee, department, attendance, account and audit entry |
+| `src/main/java/com/ems/service` | Business rules, login, search and export |
+| `src/main/java/com/ems/ui` | Screens and shared interface parts |
+| `src/main/java/com/ems/util` | Database, password hashing, validation and dialogs |
+| `src/main/resources/com/ems/ui/app.css` | Colours and styles |
+| `src/test/java` | Automated tests |
 
-## Project Structure
+[TECHNICAL_FEATURES.md](TECHNICAL_FEATURES.md) describes the database and design decisions.
 
-```text
-Employee-Management-System-OOSD-LAB-PROJECT-main/
-├── pom.xml
-├── build.bat
-├── build.sh
-├── README.md
-├── QUICKSTART.md
-├── GETTING_STARTED.md
-├── TECHNICAL_FEATURES.md
-├── FILE_STRUCTURE.md
-├── IMPLEMENTATION_COMPLETE.md
-├── PROJECT_DELIVERY.md
-├── data/
-├── exports/
-└── src/
-    ├── main/java/com/ems/
-    │   ├── model/
-    │   ├── service/
-    │   ├── ui/controller/
-    │   └── util/
-    └── test/java/com/ems/
-```
+| Technology | Version |
+|---|---|
+| Java | 11 or newer, tested on 11 and 25 |
+| JavaFX | 19.0.2 |
+| H2 Database | 2.2.224 |
+| Apache PDFBox | 2.0.31 |
+| JUnit | 5.10.2 |
+| Maven | 3.9.9 through the wrapper |
 
-## Requirements
-
-- JDK 11 or newer
-- Maven 3.6 or newer
-- Windows, macOS, or Linux
-- Internet connection for first-time Maven dependency downloads
-
-Verify the installations with:
+## Tests
 
 ```bash
-java -version
-mvn -version
+./mvnw test
 ```
 
-## Getting Started
-
-### 1. Clone or open the project
-
-```bash
-cd Employee-Management-System-OOSD-LAB-PROJECT-main
-```
-
-### 2. Build the application
-
-```bash
-mvn clean install
-```
-
-### 3. Run the application
-
-```bash
-mvn javafx:run
-```
-
-### Windows script
-
-```bat
-build.bat
-```
-
-### macOS/Linux script
-
-```bash
-chmod +x build.sh
-./build.sh
-```
-
-## Build an Executable JAR
-
-```bash
-mvn clean package
-java -jar target/EmployeeManagementSystem-1.0.0.jar
-```
-
-The Maven Shade plugin creates the executable JAR during the `package` phase.
-
-## Default Login
-
-The first application launch creates the default administrator account:
-
-- **Username:** `admin`
-- **Password:** `admin123`
-
-> Change the default password after installation. The current implementation stores passwords using a password hash rather than plain text, but it is not intended for production use without additional security hardening.
-
-## Data Storage
-
-The application uses an embedded H2 database:
-
-- Database location: `data/emsdb.mv.db`
-- Database tables: employees, departments, attendance, users, and audit_log
-- Database creation: automatic on first application startup
-- Export directory: `exports/`
-- Build output: `target/`
-
-The database and exported files are created automatically when the application runs.
-
-## Testing
-
-Run the complete test suite with:
-
-```bash
-mvn test
-```
-
-Run a specific test class:
-
-```bash
-mvn -Dtest=EmployeeServiceTest test
-```
-
-Current test coverage includes:
-
-- Authentication service behavior
-- Employee service operations
-- Search and sorting behavior
-- Input validation rules
-
-## Usage Guide
-
-### Dashboard
-
-Open the **Dashboard** tab to view totals for employees, departments, active employees, and annual salary expense.
-
-### Employee management
-
-1. Open **Employee Management**.
-2. Enter the employee details.
-3. Click **Add Employee**.
-4. Select a row to edit or delete it.
-5. Use search and department filters to narrow the table.
-
-### Department management
-
-1. Open **Department Management**.
-2. Enter the department name, head, employee count, and description.
-3. Save the department or select a row to update or remove it.
-
-### Attendance management
-
-1. Open **Attendance Management**.
-2. Select an employee and date.
-3. Choose an attendance status.
-4. Add remarks when required.
-5. Export the attendance records as CSV or PDF.
+41 JUnit tests cover login and roles, employee, department and attendance rules, exports, search, validation, restart persistence and the upgrade of an old database. They use temporary databases and never touch the `data` folder. The screens have no automated tests in this repository.
 
 ## Troubleshooting
 
-### Maven is not recognized
+| Problem | What to do |
+|---|---|
+| "The database is already in use" | Close the other running copy of the application |
+| The application asks for a new administrator account again | You started it from another folder. Start it from the folder that contains `data` |
+| Errors about the Java version | Run `java -version` and check that `JAVA_HOME` points to JDK 11 or newer |
+| JavaFX warnings in the terminal at startup | They come from running JavaFX from a single JAR and do not affect the application |
+| You forgot the only administrator password | It cannot be recovered. Restore a backup, or move the `data` folder away and start again |
 
-Add Maven to your `PATH`, or run the provided platform script:
+## Known limitations
 
-```bat
-build.bat
-```
+- Accounts are not linked to employees. A standard user can record attendance for anyone who has no record for that day.
+- It is made for one computer and one running copy at a time. There is no server or network access.
+- The database file is not encrypted. Anyone who can read the file can read its contents, whatever their role in the application.
+- There is no password recovery and no limit on repeated login attempts, although failed attempts are recorded.
+- Salary is one amount per employee. There is no payroll calculation, and the application does not record whether it is monthly or yearly.
+- Department heads are stored by name and may be people who are not in the employee table.
+- The PDF font covers Latin, Greek and Cyrillic letters. Other characters appear as "?". CSV files keep all characters.
+- It has been run on Windows 11 only. macOS and Linux should work but have not been tested.
 
-### JavaFX dependency errors
+## Planned improvements
 
-Run:
+These are ideas and are not implemented:
 
-```bash
-mvn clean install
-```
-
-Then retry:
-
-```bash
-mvn javafx:run
-```
-
-### Java version errors
-
-Ensure that Java 11 or newer is installed and selected:
-
-```bash
-java -version
-```
-
-### Database errors
-
-Ensure that the application has write permission for the `data/` directory. Delete the existing H2 database only when data reset is intentionally desired.
-
-### Export fails
-
-Ensure that the `exports/` directory exists or can be created. The application writes export files to that directory automatically.
-
-## Known Limitations
-
-- This project uses an embedded database and is intended for local or educational use.
-- There is no distributed deployment or multi-user server layer.
-- Exported records are generated as local files and are not synchronized remotely.
-- The application does not currently provide role-based access restrictions beyond session state.
-- Password reset is available, but production-grade password policies, account recovery, and audit retention should be added before deployment.
-- The UI is implemented directly in JavaFX; there is no FXML-based view layer.
-
-## Roadmap
-
-Recommended future improvements:
-
-1. Add MySQL or PostgreSQL support.
-2. Add user roles and fine-grained permissions.
-3. Add pagination and sorting for large data sets.
-4. Add import-from-CSV functionality.
-5. Add configurable password and session policies.
-6. Add reports, charts, and PDF templates.
-7. Add internationalization and responsive layouts.
-8. Add continuous integration and automated code-quality checks.
-
-## Documentation
-
-- [QUICKSTART.md](QUICKSTART.md) — fastest path to running the application
-- [GETTING_STARTED.md](GETTING_STARTED.md) — complete setup and usage instructions
-- [TECHNICAL_FEATURES.md](TECHNICAL_FEATURES.md) — architecture and implementation details
-- [FILE_STRUCTURE.md](FILE_STRUCTURE.md) — source and documentation inventory
-- [PROJECT_DELIVERY.md](PROJECT_DELIVERY.md) — project delivery summary
+- Password reset by an administrator
+- CSV import
+- Leave requests with approval
+- Automated interface tests and a build on every push
 
 ## License
 
-This project is provided for educational use. Review the repository license before redistributing or using it in a commercial application.
+No license has been added to this repository yet.
+
+## Author
+
+**Satvik Pandey**, [github.com/SATVIK-PANDEY-MITB](https://github.com/SATVIK-PANDEY-MITB)

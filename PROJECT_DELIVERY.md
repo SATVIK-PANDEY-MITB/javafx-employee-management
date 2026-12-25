@@ -1,3 +1,5 @@
+> This is the delivery note of the first lab version and is kept as a record. That version kept its data in memory, so the file counts, storage details and claims below do not describe the current application. See [README.md](README.md) for the current state.
+
 # 🎉 PROJECT DELIVERY SUMMARY
 
 ## Employee Management System - COMPLETE ✅
@@ -206,7 +208,7 @@ Total Documentation:           ~2,500 lines
 
 ### Windows:
 ```bash
-cd C:\Users\ayush\Employee_Management_System
+cd Employee_Management_System
 build.bat
 ```
 
@@ -375,7 +377,7 @@ From requirements to delivery:
 ## 💾 Project Location
 
 ```
-C:\Users\ayush\Employee_Management_System\
+Employee_Management_System\
 ```
 
 All files are ready in this directory!
@@ -414,7 +416,7 @@ You now have a complete Employee Management System ready to use.
 
 **Next Action:**
 1. Open Terminal/Command Prompt
-2. Navigate to: `C:\Users\ayush\Employee_Management_System`
+2. Navigate to: `Employee_Management_System`
 3. Run: `build.bat` (Windows) or `./build.sh` (Mac/Linux)
 4. Application launches automatically!
 

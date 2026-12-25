@@ -7,7 +7,7 @@ public class Department {
     private int departmentId;
     private String departmentName;
     private String head;
-    private int totalEmployees;
+    private int totalEmployees; // counted from the employees table, never typed in
     private String description;
 
     public Department(int departmentId, String departmentName, String head, int totalEmployees, String description) {

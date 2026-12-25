@@ -1,8 +1,7 @@
-﻿target/
-data/*.mv.db
-data/*.trace.db
-exports/*.csv
-exports/*.pdf
+target/
+data/
+exports/
 .idea/
 .vscode/
+*.iml
 *.log

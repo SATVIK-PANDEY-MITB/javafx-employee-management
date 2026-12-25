@@ -1,9 +1,13 @@
 package com.ems.model;
 
+import java.util.List;
+
 /**
  * Employee Model class representing an employee entity
  */
 public class Employee {
+    public static final List<String> STATUSES = List.of("Active", "Inactive", "On Leave");
+
     private int employeeId;
     private String employeeName;
     private String designation;

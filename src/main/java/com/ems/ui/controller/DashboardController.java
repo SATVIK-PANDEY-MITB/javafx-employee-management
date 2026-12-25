@@ -1,206 +1,166 @@
 package com.ems.ui.controller;
 
-import com.ems.service.EmployeeService;
-import com.ems.service.DepartmentService;
+import com.ems.model.Attendance;
+import com.ems.model.Department;
 import com.ems.service.AttendanceService;
-import com.ems.util.AlertUtil;
-import javafx.geometry.Pos;
-import javafx.scene.control.Button;
+import com.ems.service.AuthService;
+import com.ems.service.DepartmentService;
+import com.ems.service.EmployeeService;
+import com.ems.ui.Ui;
+import javafx.geometry.HPos;
+import javafx.scene.Node;
 import javafx.scene.control.Label;
+import javafx.scene.control.ScrollPane;
+import javafx.scene.layout.ColumnConstraints;
+import javafx.scene.layout.GridPane;
 import javafx.scene.layout.HBox;
+import javafx.scene.layout.Priority;
+import javafx.scene.layout.Region;
 import javafx.scene.layout.VBox;
-import javafx.scene.text.Font;
 
-import java.util.Comparator;
+import java.time.LocalDate;
+import java.time.YearMonth;
+import java.time.format.DateTimeFormatter;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 
 /**
  * Dashboard Controller for displaying key metrics
  */
 public class DashboardController {
-    private EmployeeService employeeService;
-    private DepartmentService departmentService;
-    private AttendanceService attendanceService;
-    private Label totalEmployeesValueLabel;
-    private Label activeEmployeesValueLabel;
-    private Label totalDepartmentsValueLabel;
-    private Label totalSalaryValueLabel;
-    private Label departmentBreakdownLabel;
-    private Label attendanceTrendLabel;
+    private static final double MAX_BAR_WIDTH = 150;
+    private static final int MONTHS_SHOWN = 6;
 
-    public DashboardController(EmployeeService employeeService, DepartmentService departmentService, AttendanceService attendanceService) {
+    private final EmployeeService employeeService;
+    private final DepartmentService departmentService;
+    private final AttendanceService attendanceService;
+    private final AuthService authService;
+    private final Label totalEmployees = Ui.label("", "stat-value");
+    private final Label activeEmployees = Ui.label("", "stat-value");
+    private final Label totalDepartments = Ui.label("", "stat-value");
+    private final Label recordedToday = Ui.label("", "stat-value");
+    private final Label totalSalary = Ui.label("", "stat-value");
+    private final GridPane headcount = new GridPane();
+    private final GridPane months = new GridPane();
+
+    public DashboardController(EmployeeService employeeService, DepartmentService departmentService,
+                               AttendanceService attendanceService, AuthService authService) {
         this.employeeService = employeeService;
         this.departmentService = departmentService;
         this.attendanceService = attendanceService;
+        this.authService = authService;
     }
 
     /**
      * Create and return dashboard view
      */
-    public VBox getDashboardView() {
-        VBox mainBox = new VBox(20);
-        mainBox.setStyle("-fx-padding: 20;");
-
-        // Title
-        Label titleLabel = new Label("Employee Management Dashboard");
-        titleLabel.setFont(new Font("Arial", 28));
-        titleLabel.setStyle("-fx-font-weight: bold;");
-
-        // Statistics HBox
-        HBox statsBox = new HBox(20);
-        statsBox.setStyle("-fx-padding: 20; -fx-border-style: solid; -fx-border-width: 1; -fx-border-color: #cccccc;");
-        statsBox.setPrefHeight(150);
-
-        // Total Employees Card
-        totalEmployeesValueLabel = new Label();
-        VBox employeeCard = createStatCard("Total Employees", totalEmployeesValueLabel, "#3498db");
-        
-        // Active Employees Card
-        activeEmployeesValueLabel = new Label();
-        VBox activeCard = createStatCard("Active Employees", activeEmployeesValueLabel, "#27ae60");
-        
-        // Total Departments Card
-        totalDepartmentsValueLabel = new Label();
-        VBox deptCard = createStatCard("Total Departments", totalDepartmentsValueLabel, "#e74c3c");
-        
-        // Total Salary Expense Card
-        totalSalaryValueLabel = new Label();
-        VBox salaryCard = createStatCard("Total Salary Expense", totalSalaryValueLabel, "#f39c12");
-
-        statsBox.getChildren().addAll(employeeCard, activeCard, deptCard, salaryCard);
-
-        // Welcome message
-        VBox infoBox = new VBox(10);
-        infoBox.setStyle("-fx-padding: 20; -fx-border-style: solid; -fx-border-width: 1; -fx-border-color: #e8e8e8; -fx-background-color: #f5f5f5;");
-
-        Label welcomeLabel = new Label("Welcome to Employee Management System");
-        welcomeLabel.setFont(new Font("Arial", 18));
-        welcomeLabel.setStyle("-fx-font-weight: bold;");
-
-        Label infoDetails = new Label(
-                "This system helps you manage employees, departments, and attendance records.\n" +
-                "Use the tabs above to navigate through different sections.\n\n" +
-                "Features:\n" +
-                "• Employee Management - Add, view, update, and delete employees\n" +
-                "• Department Management - Manage departments\n" +
-                "• Attendance Tracking - Track employee attendance records"
-        );
-        infoDetails.setWrapText(true);
-
-        infoBox.getChildren().addAll(welcomeLabel, infoDetails);
-
-        VBox analyticsBox = createAnalyticsBox();
-
-        mainBox.getChildren().addAll(titleLabel, statsBox, infoBox, analyticsBox);
-        refreshDashboard();
-        return mainBox;
-    }
-
-    private VBox createAnalyticsBox() {
-        VBox analyticsBox = new VBox(8);
-        analyticsBox.setStyle("-fx-padding: 20; -fx-border-style: solid; -fx-border-width: 1; -fx-border-color: #cccccc; -fx-background-color: #fafafa;");
-
-        HBox analyticsHeader = new HBox(12);
-        analyticsHeader.setAlignment(Pos.CENTER_LEFT);
-
-        Label analyticsTitle = new Label("Analytics");
-        analyticsTitle.setFont(new Font("Arial", 16));
-        analyticsTitle.setStyle("-fx-font-weight: bold;");
-
-        Button refreshAnalyticsButton = new Button("Refresh Analytics");
-        refreshAnalyticsButton.setOnAction(e -> refreshDashboard());
-        refreshAnalyticsButton.setStyle("-fx-padding: 6 12;");
-
-        analyticsHeader.getChildren().addAll(analyticsTitle, refreshAnalyticsButton);
-
-        departmentBreakdownLabel = new Label();
-        departmentBreakdownLabel.setWrapText(true);
-
-        attendanceTrendLabel = new Label();
-        attendanceTrendLabel.setWrapText(true);
-
-        analyticsBox.getChildren().addAll(analyticsHeader, departmentBreakdownLabel, attendanceTrendLabel);
-        return analyticsBox;
-    }
-
-    private String buildDepartmentBreakdown() {
-        StringBuilder builder = new StringBuilder("Department Headcount:\n");
-        java.util.List<String> departments = employeeService.getAllDepartments();
-        if (departments.isEmpty()) {
-            return "Department Headcount: No departments available";
+    public ScrollPane getDashboardView() {
+        HBox stats = new HBox(16,
+                statCard("Employees", totalEmployees),
+                statCard("Active employees", activeEmployees),
+                statCard("Departments", totalDepartments),
+                statCard("Attendance today", recordedToday));
+        if (authService.isAdmin()) {
+            stats.getChildren().add(statCard("Salary total (active)", totalSalary));
         }
 
-        departments.stream()
-                .sorted(Comparator.naturalOrder())
-                .forEach(department -> builder
-                        .append("- ")
-                        .append(department)
-                        .append(": ")
-                        .append(employeeService.getEmployeesByDepartment(department).size())
-                        .append("\n"));
-        return builder.toString();
-    }
-
-    private String buildAttendanceTrend() {
-        StringBuilder builder = new StringBuilder("Monthly Attendance Trend:\n");
-        Map<String, Integer> trend = attendanceService.getMonthlyAttendanceTrend();
-        if (trend.isEmpty()) {
-            return "Monthly Attendance Trend: No attendance records available";
+        headcount.getStyleClass().add("data-grid");
+        months.getStyleClass().add("data-grid");
+        ColumnConstraints monthColumn = new ColumnConstraints();
+        monthColumn.setMinWidth(115);
+        monthColumn.setHgrow(Priority.ALWAYS);
+        months.getColumnConstraints().add(monthColumn);
+        for (int index = 0; index < Attendance.STATUSES.size(); index++) {
+            ColumnConstraints countColumn = new ColumnConstraints(64);
+            countColumn.setHalignment(HPos.RIGHT);
+            months.getColumnConstraints().add(countColumn);
         }
 
-        trend.entrySet().stream()
-                .sorted(Map.Entry.comparingByKey())
-                .forEach(entry -> builder
-                        .append("- ")
-                        .append(entry.getKey())
-                        .append(": ")
-                        .append(entry.getValue())
-                        .append("\n"));
-        return builder.toString();
+        HBox details = new HBox(16,
+                card("Employees by department", headcount),
+                card("Attendance records by month", months));
+        VBox page = Ui.page("Dashboard", "Current figures from the employee, department and attendance records",
+                Ui.row(Ui.button("Refresh", "secondary", this::refreshView)), stats, details);
+        refreshView();
+
+        ScrollPane scrollPane = new ScrollPane(page);
+        scrollPane.setFitToWidth(true);
+        return scrollPane;
     }
 
     /**
-     * Create a statistic card
+     * Reload every figure from the database.
      */
-    private VBox createStatCard(String title, Label valueLabel, String color) {
-        VBox card = new VBox(10);
-        card.setStyle("-fx-padding: 20; -fx-border-style: solid; -fx-border-width: 1; -fx-border-radius: 5; " +
-                "-fx-background-color: " + color + "; -fx-border-color: " + color + ";");
-        card.setPrefWidth(200);
-        card.setAlignment(Pos.CENTER);
+    public void refreshView() {
+        totalEmployees.setText(String.valueOf(employeeService.getTotalEmployees()));
+        activeEmployees.setText(String.valueOf(employeeService.getActiveEmployees().size()));
+        totalDepartments.setText(String.valueOf(departmentService.getTotalDepartments()));
+        recordedToday.setText(String.valueOf(attendanceService.getAttendanceByDate(LocalDate.now().toString()).size()));
+        if (authService.isAdmin()) {
+            totalSalary.setText(Ui.money(employeeService.getTotalSalaryExpense()));
+        }
+        fillHeadcount(departmentService.getAllDepartments());
+        fillMonths(attendanceService.getMonthlySummary());
+    }
 
-        Label titleLabel = new Label(title);
-        titleLabel.setFont(new Font("Arial", 14));
-        titleLabel.setStyle("-fx-text-fill: white;");
+    private void fillHeadcount(List<Department> departments) {
+        headcount.getChildren().clear();
+        if (departments.isEmpty()) {
+            headcount.addRow(0, Ui.label("No departments yet", "empty-text"));
+            return;
+        }
+        int largest = departments.stream().mapToInt(Department::getTotalEmployees).max().orElse(0);
+        for (Department department : departments) {
+            Region bar = new Region();
+            bar.getStyleClass().add("bar");
+            double width = largest == 0 ? 0 : MAX_BAR_WIDTH * department.getTotalEmployees() / largest;
+            bar.setMinSize(width, 14);
+            bar.setMaxSize(width, 14);
+            Label name = new Label(department.getDepartmentName());
+            name.setMinWidth(130);
+            name.setMaxWidth(200);
+            headcount.addRow(headcount.getRowCount(), name,
+                    Ui.row(bar, new Label(String.valueOf(department.getTotalEmployees()))));
+        }
+    }
 
-        valueLabel.setFont(new Font("Arial", 24));
-        valueLabel.setStyle("-fx-text-fill: white; -fx-font-weight: bold;");
+    private void fillMonths(Map<String, Map<String, Integer>> summary) {
+        months.getChildren().clear();
+        if (summary.isEmpty()) {
+            months.addRow(0, Ui.label("No attendance records yet", "empty-text"));
+            return;
+        }
+        List<Node> header = new ArrayList<>();
+        header.add(Ui.label("Month", "field-label"));
+        Attendance.STATUSES.forEach(status -> header.add(Ui.label(status, "field-label")));
+        months.addRow(0, header.toArray(new Node[0]));
 
-        card.getChildren().addAll(titleLabel, valueLabel);
+        List<String> newestFirst = new ArrayList<>(summary.keySet());
+        Collections.reverse(newestFirst);
+        newestFirst.stream().limit(MONTHS_SHOWN).forEach(month -> {
+            List<Node> row = new ArrayList<>();
+            row.add(new Label(YearMonth.parse(month).format(DateTimeFormatter.ofPattern("MMMM yyyy", Locale.ENGLISH))));
+            Attendance.STATUSES.forEach(status -> row.add(new Label(String.valueOf(summary.get(month).get(status)))));
+            months.addRow(months.getRowCount(), row.toArray(new Node[0]));
+        });
+    }
+
+    private static VBox statCard(String title, Label value) {
+        VBox card = new VBox(6, Ui.label(title, "stat-title"), value);
+        value.setMinWidth(Region.USE_PREF_SIZE);
+        card.getStyleClass().add("card");
+        HBox.setHgrow(card, Priority.ALWAYS);
         return card;
     }
 
-    /**
-     * Refresh dashboard values from current in-memory data.
-     */
-    public void refreshDashboard() {
-        if (totalEmployeesValueLabel != null) {
-            totalEmployeesValueLabel.setText(String.valueOf(employeeService.getTotalEmployees()));
-        }
-        if (activeEmployeesValueLabel != null) {
-            activeEmployeesValueLabel.setText(String.valueOf(employeeService.getActiveEmployees().size()));
-        }
-        if (totalDepartmentsValueLabel != null) {
-            totalDepartmentsValueLabel.setText(String.valueOf(departmentService.getTotalDepartments()));
-        }
-        if (totalSalaryValueLabel != null) {
-            totalSalaryValueLabel.setText("₹" + String.format("%.2f", employeeService.getTotalSalaryExpense()));
-        }
-        if (departmentBreakdownLabel != null) {
-            departmentBreakdownLabel.setText(buildDepartmentBreakdown());
-        }
-        if (attendanceTrendLabel != null) {
-            attendanceTrendLabel.setText(buildAttendanceTrend());
-        }
+    private static VBox card(String title, Node content) {
+        VBox card = new VBox(12, Ui.label(title, "card-title"), content);
+        card.getStyleClass().add("card");
+        card.setPrefWidth(400);
+        HBox.setHgrow(card, Priority.ALWAYS);
+        return card;
     }
 }

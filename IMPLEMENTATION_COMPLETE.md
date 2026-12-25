@@ -1,3 +1,5 @@
+> This is the delivery note of the first lab version and is kept as a record. That version kept its data in memory, so the file counts, storage details and claims below do not describe the current application. See [README.md](README.md) for the current state.
+
 # Employee Management System - Implementation Complete ✅
 
 ## 📋 Project Delivery Summary

@@ -44,6 +44,7 @@ public class SearchService {
         }
         return records.stream()
                 .filter(record -> contains(String.valueOf(record.getEmployeeId()), normalized)
+                        || contains(record.getEmployeeName(), normalized)
                         || contains(record.getDate(), normalized)
                         || contains(record.getStatus(), normalized)
                         || contains(record.getRemarks(), normalized))

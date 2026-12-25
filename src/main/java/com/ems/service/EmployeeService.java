@@ -2,60 +2,105 @@ package com.ems.service;
 
 import com.ems.model.Employee;
 import com.ems.util.DatabaseManager;
+import com.ems.util.ValidationUtil;
 
 import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.util.ArrayList;
-import java.util.HashSet;
 import java.util.List;
-import java.util.Set;
 import java.util.stream.Collectors;
 
 /**
  * EmployeeService class for managing employee operations.
+ * Every logged-in user can read employees; only administrators can change them.
  */
 public class EmployeeService {
-    private final DatabaseManager databaseManager = DatabaseManager.getInstance();
+    private static final double MAX_SALARY = 9_999_999_999.99;
+
+    private final DatabaseManager database;
+    private final AuthService auth;
     private final AuditService auditService = new AuditService();
 
-    public EmployeeService() {
-        seedSampleData();
+    public EmployeeService(DatabaseManager database, AuthService auth) {
+        this.database = database;
+        this.auth = auth;
     }
 
-    private void seedSampleData() {
-        if (databaseManager.isTableEmpty("employees")) {
-            addEmployeeInternal(new Employee(1001, "Rajesh Kumar", "Manager", 50000, "IT", "9876543210", "rajesh@company.com", "Active", "2022-01-15"));
-            addEmployeeInternal(new Employee(1002, "Priya Singh", "Developer", 40000, "IT", "9876543211", "priya@company.com", "Active", "2022-03-20"));
-            addEmployeeInternal(new Employee(1003, "Amit Patel", "HR Manager", 45000, "HR", "9876543212", "amit@company.com", "Active", "2021-07-10"));
-        }
+    /** Returns the ID of the new employee. */
+    public int addEmployee(String name, String designation, double salary, String department,
+                           String phone, String email, String status, String joiningDate) {
+        String user = auth.requireAdmin();
+        validate(name, designation, salary, department, phone, email, status, joiningDate);
+        return database.inTransaction(connection -> {
+            checkEmailIsFree(connection, email.trim(), -1);
+            String storedDepartment = findDepartmentName(connection, department);
+            int id = DatabaseManager.nextId(connection, "employee_id_seq");
+            try (PreparedStatement statement = connection.prepareStatement(
+                    "INSERT INTO employees(employee_name, designation, salary, department, phone_number, email, status, joining_date, employee_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)")) {
+                bind(statement, name, designation, salary, storedDepartment, phone, email, status, joiningDate, id);
+                statement.executeUpdate();
+            }
+            auditService.log(connection, user, "ADD_EMPLOYEE", id + " " + name.trim());
+            return id;
+        });
     }
 
-    public boolean addEmployee(String name, String designation, double salary, String department,
+    public void updateEmployee(int id, String name, String designation, double salary, String department,
                                String phone, String email, String status, String joiningDate) {
-        int nextEmployeeId = getNextEmployeeId();
-        Employee employee = new Employee(nextEmployeeId, name, designation, salary, department, phone, email, status, joiningDate);
-        boolean saved = addEmployeeInternal(employee);
-        if (saved) {
-            auditService.log("system", "ADD_EMPLOYEE", employee.toString());
-        }
-        return saved;
+        String user = auth.requireAdmin();
+        validate(name, designation, salary, department, phone, email, status, joiningDate);
+        database.inTransaction(connection -> {
+            Employee existing = findEmployee(connection, id);
+            if (!existing.getEmail().equalsIgnoreCase(email.trim())) {
+                checkEmailIsFree(connection, email.trim(), id);
+            }
+            String storedDepartment = findDepartmentName(connection, department);
+            try (PreparedStatement statement = connection.prepareStatement(
+                    "UPDATE employees SET employee_name = ?, designation = ?, salary = ?, department = ?, phone_number = ?, email = ?, status = ?, joining_date = ? WHERE employee_id = ?")) {
+                bind(statement, name, designation, salary, storedDepartment, phone, email, status, joiningDate, id);
+                statement.executeUpdate();
+            }
+            replaceDepartmentHead(connection, existing.getEmployeeName(), name.trim());
+            auditService.log(connection, user, "UPDATE_EMPLOYEE", id + " " + name.trim());
+            return null;
+        });
+    }
+
+    /** Deletes the employee together with their attendance records. */
+    public void deleteEmployee(int id) {
+        String user = auth.requireAdmin();
+        database.inTransaction(connection -> {
+            Employee existing = findEmployee(connection, id);
+            int attendance;
+            try (PreparedStatement statement = connection.prepareStatement("DELETE FROM attendance WHERE employee_id = ?")) {
+                statement.setInt(1, id);
+                attendance = statement.executeUpdate();
+            }
+            try (PreparedStatement statement = connection.prepareStatement("DELETE FROM employees WHERE employee_id = ?")) {
+                statement.setInt(1, id);
+                statement.executeUpdate();
+            }
+            replaceDepartmentHead(connection, existing.getEmployeeName(), "");
+            auditService.log(connection, user, "DELETE_EMPLOYEE",
+                    id + " " + existing.getEmployeeName() + ", with " + attendance + " attendance record(s)");
+            return null;
+        });
     }
 
     public List<Employee> getAllEmployees() {
-        List<Employee> employees = new ArrayList<>();
-        try (Connection connection = databaseManager.getConnection();
-             PreparedStatement statement = connection.prepareStatement("SELECT * FROM employees ORDER BY employee_id")) {
-            try (ResultSet resultSet = statement.executeQuery()) {
+        auth.requireLogin();
+        return database.inTransaction(connection -> {
+            List<Employee> employees = new ArrayList<>();
+            try (PreparedStatement statement = connection.prepareStatement("SELECT * FROM employees ORDER BY employee_id");
+                 ResultSet resultSet = statement.executeQuery()) {
                 while (resultSet.next()) {
                     employees.add(mapEmployee(resultSet));
                 }
             }
-        } catch (SQLException e) {
-            throw new IllegalStateException("Failed to load employees", e);
-        }
-        return employees;
+            return employees;
+        });
     }
 
     public Employee getEmployeeById(int id) {
@@ -74,94 +119,96 @@ public class EmployeeService {
                 .collect(Collectors.toList());
     }
 
-    public boolean updateEmployee(int id, String name, String designation, double salary,
-                                  String department, String phone, String email, String status) {
-        try (Connection connection = databaseManager.getConnection();
-             PreparedStatement statement = connection.prepareStatement(
-                     "UPDATE employees SET employee_name = ?, designation = ?, salary = ?, department = ?, phone_number = ?, email = ?, status = ? WHERE employee_id = ?")) {
-            statement.setString(1, name);
-            statement.setString(2, designation);
-            statement.setDouble(3, salary);
-            statement.setString(4, department);
-            statement.setString(5, phone);
-            statement.setString(6, email);
-            statement.setString(7, status);
-            statement.setInt(8, id);
-            int updated = statement.executeUpdate();
-            if (updated > 0) {
-                auditService.log("system", "UPDATE_EMPLOYEE", String.valueOf(id));
-            }
-            return updated > 0;
-        } catch (SQLException e) {
-            throw new IllegalStateException("Failed to update employee", e);
-        }
-    }
-
-    public boolean deleteEmployee(int id) {
-        try (Connection connection = databaseManager.getConnection();
-             PreparedStatement statement = connection.prepareStatement("DELETE FROM employees WHERE employee_id = ?")) {
-            statement.setInt(1, id);
-            int deleted = statement.executeUpdate();
-            if (deleted > 0) {
-                auditService.log("system", "DELETE_EMPLOYEE", String.valueOf(id));
-            }
-            return deleted > 0;
-        } catch (SQLException e) {
-            throw new IllegalStateException("Failed to delete employee", e);
-        }
-    }
-
     public int getTotalEmployees() {
         return getAllEmployees().size();
     }
 
-    public List<String> getAllDepartments() {
-        Set<String> departments = new HashSet<>();
-        try (Connection connection = databaseManager.getConnection();
-             PreparedStatement statement = connection.prepareStatement("SELECT department_name FROM departments UNION SELECT department FROM employees ORDER BY 1")) {
-            try (ResultSet resultSet = statement.executeQuery()) {
-                while (resultSet.next()) {
-                    departments.add(resultSet.getString(1));
-                }
-            }
-        } catch (SQLException e) {
-            throw new IllegalStateException("Failed to load departments", e);
-        }
-        return new ArrayList<>(departments);
-    }
-
+    /** Sum of the salaries of employees whose status is Active. */
     public double getTotalSalaryExpense() {
         return getActiveEmployees().stream().mapToDouble(Employee::getSalary).sum();
     }
 
-    private int getNextEmployeeId() {
-        try (Connection connection = databaseManager.getConnection();
-             PreparedStatement statement = connection.prepareStatement("SELECT COALESCE(MAX(employee_id), 1000) + 1 FROM employees")) {
-            try (ResultSet resultSet = statement.executeQuery()) {
-                return resultSet.next() ? resultSet.getInt(1) : 1001;
-            }
-        } catch (SQLException e) {
-            throw new IllegalStateException("Failed to calculate next employee id", e);
+    private void validate(String name, String designation, double salary, String department,
+                          String phone, String email, String status, String joiningDate) {
+        check(ValidationUtil.isValidName(name) && name.trim().length() <= 100,
+                "Enter a name of up to 100 characters, using letters, spaces, apostrophes, hyphens or full stops");
+        check(!ValidationUtil.isEmpty(designation) && designation.trim().length() <= 100,
+                "Enter a designation of up to 100 characters");
+        check(salary > 0 && salary <= MAX_SALARY, "Salary must be greater than zero");
+        check(!ValidationUtil.isEmpty(department), "Select a department");
+        check(ValidationUtil.isValidPhone(phone), "Phone number must be exactly 10 digits");
+        check(email != null && ValidationUtil.isValidEmail(email.trim()) && email.trim().length() <= 255,
+                "Enter a valid email address, such as name@example.com");
+        check(Employee.STATUSES.contains(status), "Select a status");
+        check(ValidationUtil.isValidDate(joiningDate), "Enter a valid joining date");
+    }
+
+    private static void check(boolean valid, String message) {
+        if (!valid) {
+            throw new ServiceException(message);
         }
     }
 
-    private boolean addEmployeeInternal(Employee employee) {
-        try (Connection connection = databaseManager.getConnection();
-             PreparedStatement statement = connection.prepareStatement(
-                     "INSERT INTO employees(employee_id, employee_name, designation, salary, department, phone_number, email, status, joining_date) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)")) {
-            statement.setInt(1, employee.getEmployeeId());
-            statement.setString(2, employee.getEmployeeName());
-            statement.setString(3, employee.getDesignation());
-            statement.setDouble(4, employee.getSalary());
-            statement.setString(5, employee.getDepartment());
-            statement.setString(6, employee.getPhoneNumber());
-            statement.setString(7, employee.getEmail());
-            statement.setString(8, employee.getStatus());
-            statement.setString(9, employee.getJoiningDate());
-            return statement.executeUpdate() > 0;
-        } catch (SQLException e) {
-            throw new IllegalStateException("Failed to save employee", e);
+    private void checkEmailIsFree(Connection connection, String email, int ownId) throws SQLException {
+        try (PreparedStatement statement = connection.prepareStatement(
+                "SELECT employee_name FROM employees WHERE LOWER(email) = LOWER(?) AND employee_id <> ?")) {
+            statement.setString(1, email);
+            statement.setInt(2, ownId);
+            try (ResultSet resultSet = statement.executeQuery()) {
+                if (resultSet.next()) {
+                    throw new ServiceException("This email is already used by " + resultSet.getString(1));
+                }
+            }
         }
+    }
+
+    private String findDepartmentName(Connection connection, String department) throws SQLException {
+        try (PreparedStatement statement = connection.prepareStatement(
+                "SELECT department_name FROM departments WHERE LOWER(department_name) = LOWER(?)")) {
+            statement.setString(1, department.trim());
+            try (ResultSet resultSet = statement.executeQuery()) {
+                if (!resultSet.next()) {
+                    throw new ServiceException("Department \"" + department + "\" does not exist");
+                }
+                return resultSet.getString(1);
+            }
+        }
+    }
+
+    /** Department heads are stored by name, so nothing is changed while another employee has the same name. */
+    private void replaceDepartmentHead(Connection connection, String oldName, String newName) throws SQLException {
+        try (PreparedStatement statement = connection.prepareStatement(
+                "UPDATE departments SET head = ? WHERE head = ? AND NOT EXISTS (SELECT 1 FROM employees WHERE employee_name = ?)")) {
+            statement.setString(1, newName);
+            statement.setString(2, oldName);
+            statement.setString(3, oldName);
+            statement.executeUpdate();
+        }
+    }
+
+    private Employee findEmployee(Connection connection, int id) throws SQLException {
+        try (PreparedStatement statement = connection.prepareStatement("SELECT * FROM employees WHERE employee_id = ?")) {
+            statement.setInt(1, id);
+            try (ResultSet resultSet = statement.executeQuery()) {
+                if (!resultSet.next()) {
+                    throw new ServiceException("This employee no longer exists");
+                }
+                return mapEmployee(resultSet);
+            }
+        }
+    }
+
+    private void bind(PreparedStatement statement, String name, String designation, double salary, String department,
+                      String phone, String email, String status, String joiningDate, int id) throws SQLException {
+        statement.setString(1, name.trim());
+        statement.setString(2, designation.trim());
+        statement.setDouble(3, salary);
+        statement.setString(4, department);
+        statement.setString(5, phone);
+        statement.setString(6, email.trim());
+        statement.setString(7, status);
+        statement.setString(8, joiningDate);
+        statement.setInt(9, id);
     }
 
     private Employee mapEmployee(ResultSet resultSet) throws SQLException {

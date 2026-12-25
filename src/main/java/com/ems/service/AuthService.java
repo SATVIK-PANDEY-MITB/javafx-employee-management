@@ -1,153 +1,192 @@
 package com.ems.service;
 
+import com.ems.model.UserAccount;
 import com.ems.util.DatabaseManager;
+import com.ems.util.PasswordHasher;
 
-import java.nio.charset.StandardCharsets;
-import java.security.MessageDigest;
-import java.security.NoSuchAlgorithmException;
-import java.security.SecureRandom;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
-import java.util.Base64;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Locale;
+import java.util.function.LongSupplier;
 
 /**
- * AuthService provides hashed, role-aware authentication backed by H2.
+ * Accounts, login session and permission checks.
+ *
+ * <p>The other services call {@link #requireLogin()} or {@link #requireAdmin()} before they
+ * change anything, so permissions do not depend on which buttons the interface shows.
  */
 public class AuthService {
-    private static final long SESSION_TIMEOUT_MILLIS = 30L * 60L * 1000L;
-    private final DatabaseManager databaseManager = DatabaseManager.getInstance();
+    public static final String ROLE_ADMIN = "ADMIN";
+    public static final String ROLE_USER = "USER";
+    public static final int MIN_PASSWORD_LENGTH = 8;
+
+    static final long SESSION_TIMEOUT_MILLIS = 30L * 60L * 1000L;
+    /** Published default password of version 1.0.0. An account that still uses it must change it. */
+    private static final String OLD_DEFAULT_PASSWORD = "admin123";
+
+    private final DatabaseManager database;
     private final AuditService auditService = new AuditService();
+    private final LongSupplier clock;
     private String currentUser;
     private String currentRole;
     private long sessionExpiresAt;
+    private boolean passwordChangeRequired;
 
-    public AuthService() {
-        seedAdminUser();
+    public AuthService(DatabaseManager database) {
+        this(database, System::currentTimeMillis);
     }
 
-    public boolean register(String username, String password) {
-        return register(username, password, "USER");
+    AuthService(DatabaseManager database, LongSupplier clock) {
+        this.database = database;
+        this.clock = clock;
     }
 
-    public boolean register(String username, String password, String role) {
-        if (isBlank(username) || isBlank(password)) {
-            return false;
-        }
+    /** True until the first account exists. */
+    public boolean needsSetup() {
+        return database.inTransaction(this::hasNoUsers);
+    }
 
-        String normalizedUsername = normalize(username);
-        if (userExists(normalizedUsername)) {
-            return false;
-        }
+    /** Creates the first account. Fails once any account exists. */
+    public void createFirstAdmin(String username, String password) {
+        createAccount(username, password, ROLE_ADMIN);
+    }
 
-        String salt = generateSalt();
-        String passwordHash = hashPassword(password, salt);
+    /** Creates a standard account. Only an administrator can raise its role later. */
+    public void register(String username, String password) {
+        createAccount(username, password, ROLE_USER);
+    }
 
-        try (Connection connection = databaseManager.getConnection();
-             PreparedStatement statement = connection.prepareStatement(
-                     "INSERT INTO users(username, password_hash, salt, role, last_login) VALUES (?, ?, ?, ?, 0)")) {
-            statement.setString(1, normalizedUsername);
-            statement.setString(2, passwordHash);
-            statement.setString(3, salt);
-            statement.setString(4, role == null ? "USER" : role.toUpperCase());
-            statement.executeUpdate();
-            auditService.log(normalizedUsername, "REGISTER", "User registered with role " + role);
-            return true;
-        } catch (SQLException e) {
-            throw new IllegalStateException("Failed to register user", e);
+    private void createAccount(String username, String password, String role) {
+        String name = normalize(username);
+        if (!name.matches("[a-z0-9][a-z0-9._-]{2,29}")) {
+            throw new ServiceException(
+                    "Username must be 3 to 30 characters: letters, digits, dot, underscore or hyphen");
         }
+        checkNewPassword(password);
+        String salt = PasswordHasher.newSalt();
+        String hash = PasswordHasher.hash(password, salt);
+        database.inTransaction(connection -> {
+            if (hasNoUsers(connection) != ROLE_ADMIN.equals(role)) {
+                throw new ServiceException(ROLE_ADMIN.equals(role)
+                        ? "An administrator account already exists"
+                        : "Create the administrator account first");
+            }
+            if (findUser(connection, name) != null) {
+                throw new ServiceException("That username is already taken");
+            }
+            try (PreparedStatement statement = connection.prepareStatement(
+                    "INSERT INTO users(username, password_hash, salt, role, last_login) VALUES (?, ?, ?, ?, 0)")) {
+                statement.setString(1, name);
+                statement.setString(2, hash);
+                statement.setString(3, salt);
+                statement.setString(4, role);
+                statement.executeUpdate();
+            }
+            auditService.log(connection, name, "REGISTER", "Account created with role " + role);
+            return null;
+        });
     }
 
     public boolean login(String username, String password) {
-        if (isBlank(username) || isBlank(password)) {
+        if (username == null || password == null || password.isEmpty()) {
             return false;
         }
-
-        String normalizedUsername = normalize(username);
-        try (Connection connection = databaseManager.getConnection();
-             PreparedStatement statement = connection.prepareStatement(
-                     "SELECT password_hash, salt, role FROM users WHERE username = ?")) {
-            statement.setString(1, normalizedUsername);
-            try (ResultSet resultSet = statement.executeQuery()) {
-                if (resultSet.next()) {
-                    String storedHash = resultSet.getString("password_hash");
-                    String salt = resultSet.getString("salt");
-                    if (storedHash.equals(hashPassword(password, salt))) {
-                        currentUser = normalizedUsername;
-                        currentRole = resultSet.getString("role");
-                        sessionExpiresAt = System.currentTimeMillis() + SESSION_TIMEOUT_MILLIS;
-                        updateLastLogin(normalizedUsername);
-                        auditService.log(normalizedUsername, "LOGIN", "Successful login");
-                        return true;
-                    }
-                }
+        String name = normalize(username);
+        return database.inTransaction(connection -> {
+            StoredUser user = findUser(connection, name);
+            if (user == null) {
+                // The typed text is not recorded: people sometimes type a password into this field.
+                auditService.log(connection, null, "LOGIN_FAILED", "Unknown username");
+                return false;
             }
-        } catch (SQLException e) {
-            throw new IllegalStateException("Failed to login", e);
-        }
-
-        return false;
+            if (!PasswordHasher.verify(password, user.salt, user.passwordHash)) {
+                auditService.log(connection, name, "LOGIN_FAILED", "Wrong password");
+                return false;
+            }
+            if (PasswordHasher.isLegacy(user.passwordHash)) {
+                savePassword(connection, name, password);
+            }
+            try (PreparedStatement statement = connection.prepareStatement(
+                    "UPDATE users SET last_login = ? WHERE username = ?")) {
+                statement.setLong(1, clock.getAsLong());
+                statement.setString(2, name);
+                statement.executeUpdate();
+            }
+            auditService.log(connection, name, "LOGIN", "Successful login");
+            currentUser = name;
+            currentRole = user.role;
+            passwordChangeRequired = OLD_DEFAULT_PASSWORD.equals(password);
+            sessionExpiresAt = clock.getAsLong() + SESSION_TIMEOUT_MILLIS;
+            return true;
+        });
     }
 
-    public boolean resetPassword(String username, String currentPassword, String newPassword) {
-        if (isBlank(username) || isBlank(currentPassword) || isBlank(newPassword)) {
-            return false;
+    /** Changes the password of the logged-in user. */
+    public void changePassword(String currentPassword, String newPassword) {
+        String name = getCurrentUser();
+        if (name == null) {
+            throw new ServiceException("Your session has ended. Log in again.");
         }
-
-        String normalizedUsername = normalize(username);
-        try (Connection connection = databaseManager.getConnection();
-             PreparedStatement statement = connection.prepareStatement(
-                     "SELECT password_hash, salt FROM users WHERE username = ?")) {
-            statement.setString(1, normalizedUsername);
-            try (ResultSet resultSet = statement.executeQuery()) {
-                if (resultSet.next()) {
-                    String storedHash = resultSet.getString("password_hash");
-                    String salt = resultSet.getString("salt");
-                    if (storedHash.equals(hashPassword(currentPassword, salt))) {
-                        String newSalt = generateSalt();
-                        String newHash = hashPassword(newPassword, newSalt);
-                        try (PreparedStatement updateStatement = connection.prepareStatement(
-                                "UPDATE users SET password_hash = ?, salt = ? WHERE username = ?")) {
-                            updateStatement.setString(1, newHash);
-                            updateStatement.setString(2, newSalt);
-                            updateStatement.setString(3, normalizedUsername);
-                            updateStatement.executeUpdate();
-                            auditService.log(normalizedUsername, "PASSWORD_RESET", "Password reset successful");
-                            return true;
-                        }
-                    }
-                }
+        checkNewPassword(newPassword);
+        database.inTransaction(connection -> {
+            StoredUser user = findUser(connection, name);
+            if (user == null || currentPassword == null
+                    || !PasswordHasher.verify(currentPassword, user.salt, user.passwordHash)) {
+                throw new ServiceException("The current password is not correct");
             }
-        } catch (SQLException e) {
-            throw new IllegalStateException("Failed to reset password", e);
-        }
+            if (newPassword.equals(currentPassword)) {
+                throw new ServiceException("The new password must be different from the current one");
+            }
+            savePassword(connection, name, newPassword);
+            auditService.log(connection, name, "PASSWORD_CHANGE", "Password changed");
+            return null;
+        });
+        passwordChangeRequired = false;
+    }
 
-        return false;
+    /** True when the user logged in with the old published default password. */
+    public boolean isPasswordChangeRequired() {
+        return passwordChangeRequired;
     }
 
     public void logout() {
-        if (currentUser != null) {
-            auditService.log(currentUser, "LOGOUT", "User logged out");
-        }
+        String name = currentUser;
         currentUser = null;
         currentRole = null;
+        passwordChangeRequired = false;
         sessionExpiresAt = 0L;
+        if (name != null) {
+            database.inTransaction(connection -> {
+                auditService.log(connection, name, "LOGOUT", "User logged out");
+                return null;
+            });
+        }
     }
 
     public boolean isLoggedIn() {
-        return currentUser != null && isSessionValid();
+        return isSessionValid();
     }
 
     public boolean isSessionValid() {
         if (currentUser == null) {
             return false;
         }
-        if (System.currentTimeMillis() > sessionExpiresAt) {
+        if (clock.getAsLong() > sessionExpiresAt) {
             logout();
             return false;
         }
         return true;
+    }
+
+    /** Called on keyboard and mouse input, so only an idle session runs out. */
+    public void recordActivity() {
+        if (isSessionValid()) {
+            sessionExpiresAt = clock.getAsLong() + SESSION_TIMEOUT_MILLIS;
+        }
     }
 
     public String getCurrentUser() {
@@ -158,54 +197,123 @@ public class AuthService {
         return isSessionValid() ? currentRole : null;
     }
 
-    private void seedAdminUser() {
-        if (!userExists("admin")) {
-            register("admin", "admin123", "ADMIN");
+    public boolean isAdmin() {
+        return ROLE_ADMIN.equals(getCurrentRole());
+    }
+
+    /** Returns the logged-in username or refuses the operation. */
+    String requireLogin() {
+        String name = getCurrentUser();
+        if (name == null) {
+            throw new ServiceException("Your session has ended. Log in again.");
+        }
+        if (passwordChangeRequired) {
+            throw new ServiceException("Change the default password first");
+        }
+        return name;
+    }
+
+    /** Returns the logged-in administrator's username or refuses the operation. */
+    String requireAdmin() {
+        String name = requireLogin();
+        if (!isAdmin()) {
+            throw new ServiceException("Only an administrator can do this");
+        }
+        return name;
+    }
+
+    public List<UserAccount> getAccounts() {
+        requireAdmin();
+        return database.inTransaction(connection -> {
+            List<UserAccount> accounts = new ArrayList<>();
+            try (PreparedStatement statement = connection.prepareStatement(
+                    "SELECT username, role, last_login FROM users ORDER BY username");
+                 ResultSet resultSet = statement.executeQuery()) {
+                while (resultSet.next()) {
+                    accounts.add(new UserAccount(resultSet.getString("username"),
+                            resultSet.getString("role"), resultSet.getLong("last_login")));
+                }
+            }
+            return accounts;
+        });
+    }
+
+    /** Administrators cannot change their own role, so at least one administrator always remains. */
+    public void changeRole(String username, String role) {
+        String admin = requireAdmin();
+        String name = normalize(username);
+        if (!ROLE_ADMIN.equals(role) && !ROLE_USER.equals(role)) {
+            throw new ServiceException("Unknown role: " + role);
+        }
+        if (name.equals(admin)) {
+            throw new ServiceException("You cannot change your own role");
+        }
+        database.inTransaction(connection -> {
+            try (PreparedStatement statement = connection.prepareStatement(
+                    "UPDATE users SET role = ? WHERE username = ?")) {
+                statement.setString(1, role);
+                statement.setString(2, name);
+                if (statement.executeUpdate() == 0) {
+                    throw new ServiceException("That account no longer exists");
+                }
+            }
+            auditService.log(connection, admin, "CHANGE_ROLE", name + " is now " + role);
+            return null;
+        });
+    }
+
+    private void checkNewPassword(String password) {
+        if (password == null || password.trim().isEmpty() || password.length() < MIN_PASSWORD_LENGTH) {
+            throw new ServiceException("Password must have at least " + MIN_PASSWORD_LENGTH + " characters");
+        }
+        if (OLD_DEFAULT_PASSWORD.equals(password)) {
+            throw new ServiceException("That password is publicly known. Choose another one.");
         }
     }
 
-    private boolean userExists(String username) {
-        try (Connection connection = databaseManager.getConnection();
-             PreparedStatement statement = connection.prepareStatement("SELECT COUNT(*) FROM users WHERE username = ?")) {
+    private boolean hasNoUsers(Connection connection) throws SQLException {
+        try (PreparedStatement statement = connection.prepareStatement("SELECT 1 FROM users LIMIT 1");
+             ResultSet resultSet = statement.executeQuery()) {
+            return !resultSet.next();
+        }
+    }
+
+    private StoredUser findUser(Connection connection, String username) throws SQLException {
+        try (PreparedStatement statement = connection.prepareStatement(
+                "SELECT password_hash, salt, role FROM users WHERE username = ?")) {
             statement.setString(1, username);
             try (ResultSet resultSet = statement.executeQuery()) {
-                return resultSet.next() && resultSet.getInt(1) > 0;
+                return resultSet.next()
+                        ? new StoredUser(resultSet.getString(1), resultSet.getString(2), resultSet.getString(3))
+                        : null;
             }
-        } catch (SQLException e) {
-            throw new IllegalStateException("Failed to inspect user", e);
         }
     }
 
-    private void updateLastLogin(String username) throws SQLException {
-        try (Connection connection = databaseManager.getConnection();
-             PreparedStatement statement = connection.prepareStatement("UPDATE users SET last_login = ? WHERE username = ?")) {
-            statement.setLong(1, System.currentTimeMillis());
-            statement.setString(2, username);
+    private void savePassword(Connection connection, String username, String password) throws SQLException {
+        String salt = PasswordHasher.newSalt();
+        try (PreparedStatement statement = connection.prepareStatement(
+                "UPDATE users SET password_hash = ?, salt = ? WHERE username = ?")) {
+            statement.setString(1, PasswordHasher.hash(password, salt));
+            statement.setString(2, salt);
+            statement.setString(3, username);
             statement.executeUpdate();
         }
     }
 
-    private String hashPassword(String password, String salt) {
-        try {
-            MessageDigest digest = MessageDigest.getInstance("SHA-256");
-            byte[] hashedBytes = digest.digest((salt + password).getBytes(StandardCharsets.UTF_8));
-            return Base64.getEncoder().encodeToString(hashedBytes);
-        } catch (NoSuchAlgorithmException e) {
-            throw new IllegalStateException("SHA-256 not available", e);
-        }
-    }
-
-    private String generateSalt() {
-        byte[] saltBytes = new byte[16];
-        new SecureRandom().nextBytes(saltBytes);
-        return Base64.getEncoder().encodeToString(saltBytes);
-    }
-
-    private boolean isBlank(String value) {
-        return value == null || value.trim().isEmpty();
-    }
-
     private String normalize(String value) {
-        return value.trim().toLowerCase();
+        return value == null ? "" : value.trim().toLowerCase(Locale.ROOT);
+    }
+
+    private static final class StoredUser {
+        private final String passwordHash;
+        private final String salt;
+        private final String role;
+
+        private StoredUser(String passwordHash, String salt, String role) {
+            this.passwordHash = passwordHash;
+            this.salt = salt;
+            this.role = role;
+        }
     }
 }

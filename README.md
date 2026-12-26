@@ -1,5 +1,7 @@
 # Employee Management System
 
+<p align="right"><b>Contributor:</b> <a href="https://github.com/SATVIK-PANDEY-MITB">@SATVIK-PANDEY-MITB</a></p>
+
 A JavaFX desktop application for keeping employee, department and attendance records on one computer. It has logins with two roles, search and filters, CSV and PDF export, and an audit log. Data is stored in an embedded H2 database, so there is no server to install.
 
 ![Dashboard with employee, department and attendance figures](docs/screenshots/02-dashboard.png)
